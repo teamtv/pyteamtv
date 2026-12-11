@@ -1,3 +1,18 @@
+## 0.42.0 (unreleased)
+
+Breaking:
+- `SportingEvent.upload_video` uploads through TeamTV's upload service: in parts, several at a time,
+  resumable (`resume_if_exists` with `tags`, `state_file`). TUS is gone, and the `tuspy` dependency with it.
+  `chunks_per_request` is removed; new are `parallel`, `state_file` and `data_sporting_event_id` (an exchange
+  match's copy). `tags`, `description` and `skip_transcoding` work as before. With `resume_if_exists`, a
+  video that already has the tags gets the upload as its file (e.g. the video of `create_livestream`), or
+  is returned when it already has one.
+- The standalone upload without a sporting event (`upload_video` on a resource group) is removed.
+- `Video.is_upload_completed` is also true once the video is being processed or ready.
+
+Feature:
+- `Requester.tenant_id`: the tenant of a resource group's requester
+
 ## 0.38.0 (2025-11-19)
 
 Feature:

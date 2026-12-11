@@ -38,7 +38,8 @@ def factory(requester: Requester, attributes: dict):
 
     return _CLASSES[target_resource_type](
         requester.with_extra_headers(
-            {"X-Resource-Group-Id": attributes["resourceGroupId"]}
+            {"X-Resource-Group-Id": attributes["resourceGroupId"]},
+            tenant_id=attributes.get("tenantId"),
         ),
         attributes,
     )

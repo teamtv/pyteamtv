@@ -32,6 +32,10 @@ class Video(TeamTVObject):
 
     @property
     def is_upload_completed(self):
+        """The video's file is uploaded: it is being processed or ready (a video uploaded through the
+        upload service has no parts), or every part of it is uploaded."""
+        if self._state in ("waiting_for_encode", "encoding", "ready"):
+            return True
         return (
             all(part["state"] != "new" for part in self._parts) and len(self._parts) > 0
         )

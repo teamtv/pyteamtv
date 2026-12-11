@@ -13,7 +13,6 @@ from .team import Team
 from .teamtv_object import TeamTVObject
 from .video import Video
 
-from tusclient.uploader import Uploader
 
 from ..exceptions import InputError
 from ..infra.requester import Requester
@@ -21,41 +20,6 @@ from ..infra.requester import Requester
 import logging
 
 logger = logging.getLogger(__name__)
-
-
-def patch_tusclient():
-    logger.warning("Patching the requests PATCH and HEAD methods")
-    from tusclient.request import requests
-
-    original_patch = requests.patch
-
-    def new_patch(*args, **kwargs):
-        """Use a connect-timeout of 20 minutes, this includes sending the data. Read timeout of 10 seconds.
-        We upload in chunks of 100MB. A timeout of 20 minutes means the speed should be
-        at least 85KB/s. Hope that's the case.
-        """
-        try:
-            return original_patch(*args, **kwargs, timeout=(20 * 60, 10))
-        except:
-            logger.exception("Patch request failed")
-            raise
-
-    requests.patch = new_patch
-
-    original_head = requests.head
-
-    def new_head(*args, **kwargs):
-        """Add a total timeout of 10 seconds."""
-        try:
-            return original_head(*args, **kwargs, timeout=10)
-        except:
-            logger.exception("Head request failed")
-            raise
-
-    requests.head = new_head
-
-
-patch_tusclient()
 
 
 class Clock(TeamTVObject):
@@ -518,113 +482,109 @@ class SportingEvent(TeamTVObject):
     def upload_video(
         self,
         *file_paths: str,
-        chunks_per_request: int = 1,
         tags: Optional[dict] = None,
         description: Optional[str] = None,
         skip_transcoding: Optional[bool] = False,
         resume_if_exists: Optional[bool] = False,
+        data_sporting_event_id: Optional[str] = None,
+        state_file: Optional[str] = None,
+        parallel: int = 4,
         retries: int = 60,
         retry_delay: int = 30,
     ) -> Video:
-        """Create upload at TeamTV and upload via TUS.
+        """Upload video file(s) to this sportingEvent through TeamTV's upload service: in parts, several at a
+        time, resumable. The video is on the sportingEvent from the start and is processed after the upload.
 
-        Note: the retries and retry_delay only impact TusUpload
+        On an exchange match call this on the original and pass the club's copy as `data_sporting_event_id`.
+
+        `tags` and `description` go on the new video. `skip_transcoding`: the file is used as it is instead
+        of being transcoded, when it can be (H.264 video, AAC audio or none, one file).
+
+        Resuming: with `resume_if_exists` (and `tags`) the upload's state is kept in a file (`state_file`,
+        default ~/.cache/pyteamtv/uploads/<sportingEventId>-<tags>.json); a second call with the same files
+        continues the upload where it stopped, and a call after it completed returns the video again.
+        Without such a state, a video of this sportingEvent that already has these `tags` is used: returned
+        when its upload is complete, else (e.g. the video of `create_livestream`) the upload becomes its file.
+
+        The service's address: see `_upload_service_url`.
         """
+        import hashlib
+        import json
 
-        chunks_per_request = int(chunks_per_request)
+        from ..infra.chunked_upload import ChunkedUpload, UploadError
 
-        if chunks_per_request < 1:
-            chunks_per_request = 1
-
-        video = None
-        if resume_if_exists:
-            if not tags:
-                raise InputError(
-                    "When `resume_if_exists` is specified you must pass `tags`"
-                )
-
-            videos = self.get_videos_by_tags(**tags)
-            if not videos:
-                video = None
-            else:
-                # We found an existing video with matching tags. Check the files
-                video = videos[0]
-                if len(video.parts) == 0:
-                    # It is allowed to create a video first and later on add rest of the parts
-                    # We must add all parts
-                    for filename in file_paths:
-                        self._requester.request(
-                            "POST",
-                            f"/videos/{video.video_id}/parts",
-                            {
-                                "name": os.path.basename(filename),
-                                "size": os.path.getsize(filename),
-                            },
-                        )
-
-                    # Refresh the video
-                    video = Video(
-                        self._requester,
-                        self._requester.request("GET", f"/videos/{video.video_id}"),
-                    )
-                else:
-                    if len(video.parts) != len(file_paths):
-                        raise InputError(
-                            f"Number of parts doesn't match. You specified {len(file_paths)} files. "
-                            f"The existing video ({video.video_id}) has {len(video.parts)} parts"
-                        )
-
-                    for i, filename in enumerate(file_paths):
-                        if os.path.getsize(filename) != video.parts[i]["fileSize"]:
-                            raise InputError(
-                                f"File size of '{filename}' doesn't match existing video ({video.video_id}). "
-                                f"Local size: {os.path.getsize(filename)}. Remote size: {video.parts[i]['fileSize']}"
-                            )
-
-                    if video.is_upload_completed:
-                        return video
-
-                video_id = video.video_id
-
-        if not video:
-            files = []
-            for filename in file_paths:
-                files.append(
-                    {
-                        "name": os.path.basename(filename),
-                        "size": os.path.getsize(filename),
-                    }
-                )
-
-            video_id = self._requester.request(
-                "POST",
-                f"/sportingEvents/{self.sporting_event_id}/initVideoUpload",
-                {
-                    "files": files,
-                    "tags": tags or {},
-                    "description": description,
-                    "skipTranscoding": skip_transcoding,
-                },
+        if resume_if_exists and not tags:
+            raise InputError(
+                "When `resume_if_exists` is specified you must pass `tags`"
+            )
+        if resume_if_exists and not state_file:
+            key = hashlib.sha1(json.dumps(tags, sort_keys=True).encode()).hexdigest()[
+                :12
+            ]
+            state_file = os.path.join(
+                os.path.expanduser("~/.cache/pyteamtv/uploads"),
+                f"{self.sporting_event_id}-{key}.json",
+            )
+        upload_url = self._upload_service_url()
+        if not upload_url:
+            raise UploadError(
+                "No upload service for this user: set TEAMTV_VIDEO_SERVICE_URL to its address"
             )
 
-            video = Video(
-                self._requester, self._requester.request("GET", f"/videos/{video_id}")
+        client = ChunkedUpload(
+            upload_url,
+            api_base=self._requester.base_url,
+            token=self._requester.jwt_token,
+            resource_group_id=self._requester.headers.get("X-Resource-Group-Id"),
+            tenant_id=getattr(self._requester, "tenant_id", None),
+            state_file=state_file if resume_if_exists else None,
+            parallel=parallel,
+            retries=retries,
+            retry_delay=retry_delay,
+        )
+        video_fields = {
+            "tags": tags or None,
+            "description": description,
+            "skipTranscoding": bool(skip_transcoding),
+        }
+        if resume_if_exists and not client.has_state(
+            self.sporting_event_id, list(file_paths)
+        ):
+            existing = list(self.get_videos_by_tags(**tags))
+            if existing:
+                video = existing[0]
+                if video.is_upload_completed or video.state != "new":
+                    return video
+                # e.g. the video of a livestream (`create_livestream`): the upload becomes its file
+                logger.info("Uploading into the existing video %s", video.video_id)
+                video_fields = {
+                    "videoId": video.video_id,
+                    "skipTranscoding": bool(skip_transcoding),
+                }
+        result = client.upload(
+            self.sporting_event_id,
+            list(file_paths),
+            data_sporting_event_id=data_sporting_event_id,
+            video=video_fields,
+        )
+        video_id = result.get("videoId")
+        if not video_id:
+            raise UploadError(
+                f"Upload {result.get('uploadId')} is complete but reports no video"
             )
-
-        for i, part in enumerate(video.parts):
-            uploader = Uploader(
-                file_paths[i],
-                url=part["tusUploadUrl"],
-                chunk_size=chunks_per_request * 25 * 1024 * 1024,
-                retries=retries,
-                retry_delay=retry_delay,
-            )
-
-            uploader.upload()
-
+        logger.info("Upload %s complete: video %s", result.get("uploadId"), video_id)
         return Video(
             self._requester, self._requester.request("GET", f"/videos/{video_id}")
         )
+
+    def _upload_service_url(self) -> Optional[str]:
+        """The upload service's address: TEAMTV_VIDEO_SERVICE_URL, or the platform's (/users/me/services,
+        `video`); None when the user has none."""
+        url = os.environ.get("TEAMTV_VIDEO_SERVICE_URL")
+        if url:
+            return url
+        services = self._requester.request("GET", "/users/me/services") or {}
+        return (services.get("video") or {}).get("url") or None
 
     def _use_attributes(self, attributes: dict):
         self._name = attributes["name"]

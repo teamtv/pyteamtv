@@ -17,8 +17,11 @@ class Requester(object):
         headers: dict = None,
         use_cache: bool = False,
         timeout: Optional[int] = 30,
+        tenant_id: Optional[str] = None,
     ):
         self._base_url = base_url
+        # the tenant of the resource group this requester acts for (not sent with API requests)
+        self.tenant_id = tenant_id
         self.jwt_token = jwt_token
         self.headers = dict(**headers) if headers else {}
         self.use_cache = use_cache
@@ -87,7 +90,11 @@ class Requester(object):
 
         return response.json()
 
-    def with_extra_headers(self, headers: dict):
+    @property
+    def base_url(self):
+        return self._base_url
+
+    def with_extra_headers(self, headers: dict, tenant_id: Optional[str] = None):
         new_headers = dict(**self.headers)
         new_headers.update(headers)
         return self.__class__(
@@ -95,4 +102,6 @@ class Requester(object):
             jwt_token=self.jwt_token,
             headers=new_headers,
             use_cache=self.use_cache,
+            timeout=self.timeout,
+            tenant_id=tenant_id or getattr(self, "tenant_id", None),
         )
