@@ -64,6 +64,33 @@ con.sql("SELECT code, COUNT(*) FROM observations GROUP BY code").show()
 | `source_resource_group_id`, `source_resource_group_name` | Data provenance |
 | `enrichment`, `enrichment_version` | Computed fields (JSON string) |
 
+## Adding, changing and deleting observations
+
+Reading data goes through the catalog above; writing single observations goes through a sporting event's
+observation log.
+
+```python
+sporting_event = team.get_sporting_event(sporting_event_id="...")
+log = sporting_event.get_observation_log()        # the main video's clock
+
+observation = log.add_observation(
+    "SHOT", start_time=10.0, end_time=15.0,
+    description="Shot", attributes={"result": "GOAL"},
+)
+observation = log.update_observation(observation, end_time=20.0)   # or pass the observation id
+log.delete_observation(observation)
+```
+
+- **Clock**: the times are on the log's clock (`log.clock_id`). Choose it with
+  `get_observation_log(video_id=...)` or `get_observation_log(clock_id=...)`; the default is the main
+  video's clock, or the live clock `U1` when the sporting event has no video. On a video clock a time is
+  seconds into the video, on `U1` a `datetime` (or a string like `2024-01-01T12:00:00.000000Z`).
+- **Updates are partial**: only what you pass is changed, but `attributes` replaces all attributes.
+- `trigger_time` defaults to `start_time`; pass `observation_id` to `add_observation` to choose the id.
+- The same methods exist on `SportingEvent` (taking `clock_id=` / `video_id=`), and an `Observation` has
+  `.update(...)` and `.delete()`.
+- Many observations at once: `sporting_event.add_bulk_observation(observations, description)`.
+
 ## Examples
 
 See [`pyteamtv/examples/analyze_observations.py`](pyteamtv/examples/analyze_observations.py) for a complete working script.

@@ -7,7 +7,7 @@ from .bulk_observation import BulkObservation
 from .event_stream import EventStream
 from .line_up import LineUp
 from .list import List
-from .observation import Observation, DictObservation
+from .observation import Observation, DictObservation, Time, format_time, update_body
 from .observation_log import ObservationLog
 from .team import Team
 from .teamtv_object import TeamTVObject
@@ -192,17 +192,23 @@ class SportingEvent(TeamTVObject):
             {"sportingEventId": self.sporting_event_id, **self._clocks[id_]},
         )
 
+    def _resolve_clock_id(
+        self, video_id: Optional[str] = None, clock_id: Optional[str] = None
+    ) -> str:
+        """The clock to use: `clock_id`, else the clock of `video_id` (default: the main video), else the
+        live clock (`U1`)."""
+        if clock_id:
+            return clock_id
+        if not video_id:
+            video_id = self.main_video_id
+        if video_id and video_id in self._clocks:
+            return self._clocks[video_id]["clockId"]
+        return "U1"
+
     def get_observation_log(
         self, video_id: str = None, clock_id: str = None
     ) -> ObservationLog:
-        if not clock_id:
-            if not video_id:
-                video_id = self.main_video_id
-
-            if video_id and video_id in self._clocks:
-                clock_id = self._clocks[video_id]["clockId"]
-            else:
-                clock_id = "U1"
+        clock_id = self._resolve_clock_id(video_id, clock_id)
 
         return ObservationLog(
             Observation,
@@ -213,14 +219,96 @@ class SportingEvent(TeamTVObject):
             self,
         )
 
+    def get_observation(
+        self, observation_id: str, video_id: str = None, clock_id: str = None
+    ) -> Observation:
+        clock_id = self._resolve_clock_id(video_id, clock_id)
+        return Observation(
+            self._requester,
+            self._requester.request(
+                "GET",
+                f"/sportingEvents/{self.sporting_event_id}/observations/{clock_id}/{observation_id}",
+            ),
+        )
+
+    def add_observation(
+        self,
+        code: str,
+        start_time: Time,
+        end_time: Time,
+        description: str = "",
+        attributes: Optional[dict] = None,
+        trigger_time: Optional[Time] = None,
+        video_id: Optional[str] = None,
+        clock_id: Optional[str] = None,
+        observation_id: Optional[str] = None,
+    ) -> Observation:
+        """Add a single observation and return it.
+
+        The times are on the clock of `clock_id` / `video_id` (default: the main video's clock, or the live
+        clock `U1` when there is no video): seconds into the video, or on `U1` a datetime (or UTC timestamp
+        string). `trigger_time` defaults to `start_time`. Pass `observation_id` to choose the id yourself.
+        """
+        clock_id = self._resolve_clock_id(video_id, clock_id)
+        path = f"/sportingEvents/{self.sporting_event_id}/observations/{clock_id}"
+        body = {
+            "code": code,
+            "attributes": attributes or {},
+            "description": description,
+            "startTime": format_time(start_time),
+            "endTime": format_time(end_time),
+            "triggerTime": format_time(
+                trigger_time if trigger_time is not None else start_time
+            ),
+        }
+        if observation_id:
+            data = self._requester.request("PUT", f"{path}/{observation_id}", body)
+        else:
+            data = self._requester.request("POST", path, body)
+        return Observation(self._requester, data)
+
+    def update_observation(
+        self,
+        observation_id: str,
+        code: Optional[str] = None,
+        attributes: Optional[dict] = None,
+        description: Optional[str] = None,
+        start_time: Optional[Time] = None,
+        end_time: Optional[Time] = None,
+        trigger_time: Optional[Time] = None,
+        video_id: Optional[str] = None,
+        clock_id: Optional[str] = None,
+    ) -> Observation:
+        """Change a single observation and return it; only what is passed is changed. `attributes` replaces
+        all attributes. Times are on the clock of `clock_id` / `video_id` (see `add_observation`); the
+        returned observation is on that clock too."""
+        clock_id = self._resolve_clock_id(video_id, clock_id)
+        data = self._requester.request(
+            "PATCH",
+            f"/sportingEvents/{self.sporting_event_id}/observations/{clock_id}/{observation_id}",
+            update_body(
+                code,
+                attributes,
+                description,
+                start_time,
+                end_time,
+                trigger_time,
+                clock_id,
+            ),
+        )
+        return Observation(self._requester, data)
+
+    def delete_observation(self, observation_id: str):
+        clock_id = self._resolve_clock_id()
+        self._requester.request(
+            "DELETE",
+            f"/sportingEvents/{self.sporting_event_id}/observations/{clock_id}/{observation_id}",
+        )
+
     def add_bulk_observation(
         self, observations: List[DictObservation], description: Optional[str] = None
     ):
-        video_id = self.main_video_id
-        if video_id:
-            clock_id = self._clocks[video_id]["clockId"]
-        else:
-            clock_id = "U1"
+        clock_id = self._resolve_clock_id()
 
         path = (
             f"/sportingEvents/{self.sporting_event_id}/"
