@@ -1,4 +1,4 @@
-## Unreleased
+## 0.42.0 (2026-12-20)
 
 Feature:
 - Single observations: `add_observation`, `update_observation` and `delete_observation` on an
