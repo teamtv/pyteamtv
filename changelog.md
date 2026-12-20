@@ -1,3 +1,9 @@
+## 0.42.0 (2026-12-20)
+
+Feature:
+- Single observations: `add_observation`, `update_observation` and `delete_observation` on an
+  `ObservationLog` (and on `SportingEvent`, with `get_observation`); `Observation.update` / `.delete`
+
 ## 0.38.0 (2025-11-19)
 
 Feature:

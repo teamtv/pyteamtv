@@ -33,5 +33,20 @@ sporting_event_id, sporting_event_name, code, description,
 start_time, end_time, team_id, team_name, team_ground,
 person_id, first_name, last_name, full_name, attributes (JSON)
 
+## Writing single observations
+Through a sporting event's observation log (not the catalog, which is read-only):
+
+```python
+log = team.get_sporting_event(sporting_event_id="...").get_observation_log()
+observation = log.add_observation("SHOT", start_time=10.0, end_time=15.0,
+                                  description="Shot", attributes={"result": "GOAL"})
+observation = log.update_observation(observation, end_time=20.0)  # only what is passed changes
+log.delete_observation(observation)
+```
+
+Times are on the log's clock (`log.clock_id`): seconds into the video, or a datetime on the live
+clock `U1`. Choose the clock with `get_observation_log(video_id=...)` or `(clock_id=...)`.
+`attributes` in an update replaces all attributes.
+
 ## Worked example
 See pyteamtv/examples/analyze_observations.py in the installed package.
